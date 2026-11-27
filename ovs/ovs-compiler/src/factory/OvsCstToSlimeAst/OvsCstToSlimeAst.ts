@@ -1,5 +1,6 @@
 import { SlimeCstToAst, registerSlimeCstToAstUtil } from "@qin/generated-qin-parser-ts/SlimeCstToAstBridge"
 import { normalizeGeneratedAst } from "cssts-compiler"
+import { com_slime_parser_cstToAst_SlimeAstCreateUtils as GeneratedSlimeAstCreateUtils } from "@qin/generated-qin-parser-ts/SlimeAstCreateUtils"
 import { OvsCstToSlimeAstImport } from "./OvsCstToSlimeAst.Import"
 import { cstChildrenOf, cstLocOf, cstNameOf, cstValueOf, isCstNamed, toArray, type OvsCst } from "./cst-utils"
 
@@ -49,6 +50,8 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
      * 当前view的临时attrs变量名栈（支持嵌套）
      */
     private attrsVarNameCounter: number = 0
+
+
 
     // ==================== 状态管理 ====================
 
@@ -327,7 +330,8 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
     private containsOvsSyntaxNode(cst: OvsCst | undefined): boolean {
         if (cst === null || cst === undefined) return false
         const name = this.rootCstName(cst)
-        if (name === 'OvsRenderStatement' || name === 'OvsRenderFunction' || name === 'OvsViewDeclaration' || name === 'NoRenderBlock') {
+        if (name === 'OvsRenderStatement' || name === 'OvsRenderFunction' || name === 'OvsViewDeclaration'
+            || name === 'OvsFunctionBody' || name === 'OvsAsyncFunctionBody' || name === 'NoRenderBlock') {
             return true
         }
         const children = this.rootCstChildren(cst)
@@ -447,7 +451,7 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
     }
 
     createVariableDeclarationAst(cst: OvsCst): any {
-        if (this.containsOvsOwnedFunctionBody(cst) || this.containsOvsSyntaxNode(cst)) {
+        if (this.containsOvsSyntaxNode(cst)) {
             const ovsVariable = this.createOvsAwareVariableDeclarationAst(cst)
             if (ovsVariable !== null && ovsVariable !== undefined) return ovsVariable
         }
@@ -467,12 +471,11 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         if (declarations.length === 0) return null
 
         const variableKind: string = this.findVariableKind(cst)
-        return {
-            type: 'VariableDeclaration',
-            kind: this.createVariableKindToken(variableKind, cstLocOf(cst)),
+        return normalizeGeneratedAst(GeneratedSlimeAstCreateUtils.createVariableDeclaration(
             declarations,
-            loc: cstLocOf(cst)
-        }
+            variableKind,
+            cstLocOf(cst) ?? null
+        ) as any)
     }
 
     private collectVariableDeclaratorCsts(cst: OvsCst | undefined): OvsCst[] {
@@ -481,7 +484,7 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         const children = this.rootCstChildren(cst)
         let hasInitializer = false
         for (let index = 0; index < children.length; index++) {
-            if (this.rootCstName(children[index]) === 'Initializer') {
+            if (this.variableInitializer(children[index]) != null) {
                 hasInitializer = true
                 break
             }
@@ -508,21 +511,28 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         let initializer: OvsCst | undefined = undefined
         for (let index = 0; index < children.length; index++) {
             const child = children[index]
-            if (this.rootCstName(child) === 'Initializer') {
-                initializer = child
+            initializer = this.variableInitializer(child)
+            if (initializer != null) {
                 break
             }
         }
         const arrow = this.rootFindFirstCstByNames(initializer, ['ArrowFunction', 'AsyncArrowFunction'])
         if (arrow === null || arrow === undefined || (!this.containsOvsSyntaxNode(arrow) && !this.containsOvsOwnedFunctionBody(arrow))) return null
 
-        return {
-            type: 'VariableDeclarator',
-            id: this.createIdentifierNode(idName, cstLocOf(cst)),
-            eqToken: this.createAssignToken(cstLocOf(cst)),
-            init: this.createOvsAwareArrowFunctionExpressionAst(arrow),
-            loc: cstLocOf(cst)
+        return normalizeGeneratedAst(GeneratedSlimeAstCreateUtils.createVariableDeclarator(
+            this.createIdentifierNode(idName, cstLocOf(cst)),
+            normalizeGeneratedAst(this.createOvsAwareArrowFunctionExpressionAst(arrow) as any),
+            cstLocOf(cst) ?? null
+        ) as any)
+    }
+
+    private variableInitializer(cst: OvsCst): OvsCst | undefined {
+        const name = this.rootCstName(cst)
+        if (name === 'Initializer') return cst
+        if (name === 'OptionalInitializer') {
+            return this.rootFindFirstCstByNames(cst, ['Initializer'])
         }
+        return undefined
     }
 
     private createOvsAwareArrowFunctionExpressionAst(cst: OvsCst): any {
@@ -576,10 +586,12 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         const children = this.rootCstChildren(cst)
         for (let index = 0; index < children.length; index++) {
             const child = children[index]
+            const childName = this.rootCstName(child)
+            if (childName === 'Initializer' || childName === 'OptionalInitializer') break
             const kind = this.findVariableKind(child)
             const childRawValue = cstValueOf(child)
             const childValue: string = childRawValue === null || childRawValue === undefined ? '' : childRawValue
-            if (kind !== 'const' || childValue === 'const' || this.rootCstName(child) === 'Const') return kind
+            if (kind !== 'const' || childValue === 'const' || childName === 'Const') return kind
         }
         return 'const'
     }
