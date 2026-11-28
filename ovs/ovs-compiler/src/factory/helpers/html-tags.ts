@@ -48,7 +48,7 @@ import { com_slime_parser_cstToAst_SlimeAstCreateUtils as GeneratedSlimeAstCreat
  */
 export function createCalleeForTag(tagName: string, loc?: any): any {
     const normalizedTagName = tagName.trim()
-    if (isHtmlTag(normalizedTagName)) {
+    if (isHtmlTag(normalizedTagName) || normalizedTagName === 'polyline') {
         // HTML tag -> $OvsHtmlTag.tagName.
         // Keep the synthetic member property unmapped; mapping the property
         // back to the source tag can make the generator insert source-layout

@@ -101,6 +101,7 @@ export const $OvsHtmlTag = {
     track: createElement('track'),
     canvas: createElement('canvas'),
     svg: createElement('svg'),
+    polyline: createElement('polyline'),
     
     // 链接
     a: createElement('a'),
@@ -222,6 +223,7 @@ declare global {
     const track: OvsHtmlTagFn
     const canvas: OvsHtmlTagFn
     const svg: OvsHtmlTagFn
+    const polyline: OvsHtmlTagFn
 
     // 链接
     const a: OvsHtmlTagFn
