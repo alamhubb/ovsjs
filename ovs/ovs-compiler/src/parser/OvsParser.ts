@@ -1,17 +1,16 @@
 import OvsTokenConsumer, {ovs6Tokens} from "./OvsConsumer.ts"
 import { Subhuti, SubhutiPackratCache, SubhutiRule } from 'subhuti'
 import type { SubhutiParserOr } from 'subhuti'
-// 使用包名导入
-import CssTsParser, { CssTsParserOptions } from "cssts-compiler/src/parser/CssTsParser.ts";
+import { CssTsParser, CssTsParserOptions, normalizeGeneratedTokens } from "cssts-compiler"
 import {
     DeclarationParams as DeclarationParamsClass,
     ExpressionParams as ExpressionParamsClass,
     ReservedWords,
     SlimeJavascriptContextualKeywordTokenTypes,
     SlimeTokenType,
+    SlimeTokensObj,
     StatementParams as StatementParamsClass
 } from "@qin/generated-qin-parser-ts";
-import { normalizeGeneratedTokens } from "cssts-compiler"
 
 type OvsExpressionParams = OvsParserParams
 const ovsAlt = (alt: () => void): SubhutiParserOr => ({alt})
@@ -84,15 +83,15 @@ class OvsParserParams {
         return this
     }
 
-    __qin_in(): boolean {
+    in(): boolean {
         return this.inEnabled
     }
 
-    __qin_yield(): boolean {
+    yield(): boolean {
         return this.yieldEnabled
     }
 
-    __qin_await(): boolean {
+    await(): boolean {
         return this.awaitEnabled
     }
 
@@ -139,13 +138,13 @@ class OvsParserParams {
 const OVS_DEFAULT_PARAMS = OvsParserParams.DEFAULT
 
 function hasInParam(params: OvsParserParamSource): params is ExpressionParamsClass {
-    return !!params && typeof (params as ExpressionParamsClass).__qin_in === 'function'
+    return !!params && typeof (params as ExpressionParamsClass).in === 'function'
 }
 
 function hasYieldAwaitParam(params: OvsParserParamSource): params is ExpressionParamsClass | StatementParamsClass | DeclarationParamsClass {
     return !!params
-        && typeof params.__qin_yield === 'function'
-        && typeof params.__qin_await === 'function'
+        && typeof params.yield === 'function'
+        && typeof params.await === 'function'
 }
 
 function hasTaggedParam(params: OvsParserParamSource): params is OvsParserParams {
@@ -167,11 +166,11 @@ function hasDisableRenderParam(params: OvsParserParamSource): params is OvsParse
 function withParserParams(params: OvsParserParamSource = OVS_DEFAULT_PARAMS, overrides: OvsParserParamOverrides = {}): OvsParserParams {
     const source = params ?? OVS_DEFAULT_PARAMS
     if (!hasYieldAwaitParam(source)) {
-        throw new Error("OvsParser expected fixed parser params with __qin_yield()/__qin_await()")
+        throw new Error("OvsParser expected fixed parser params with yield()/await()")
     }
-    const inEnabled = overrides.In ?? (hasInParam(source) ? !!source.__qin_in() : true)
-    const yieldEnabled = overrides.Yield ?? !!source.__qin_yield()
-    const awaitEnabled = overrides.Await ?? !!source.__qin_await()
+    const inEnabled = overrides.In ?? (hasInParam(source) ? !!source.in() : true)
+    const yieldEnabled = overrides.Yield ?? !!source.yield()
+    const awaitEnabled = overrides.Await ?? !!source.await()
     const taggedEnabled = overrides.Tagged ?? (hasTaggedParam(source) ? !!source.tagged() : false)
     const returnEnabled = overrides.Return ?? (hasReturnParam(source) ? !!source.returnAllowed() : false)
     const defaultEnabled = overrides.Default ?? (hasDefaultParam(source) ? !!source.isDefault() : false)
@@ -210,17 +209,17 @@ function declarationHoistableParams(params: OvsParserParamSource = OVS_DEFAULT_P
 
 function expressionParams(params: OvsParserParamSource = OVS_DEFAULT_PARAMS, overrides: OvsParserParamOverrides = {}): ExpressionParamsClass {
     const normalized = withParserParams(params, overrides)
-    return new ExpressionParamsClass(normalized.__qin_in(), normalized.__qin_yield(), normalized.__qin_await())
+    return new ExpressionParamsClass(normalized.in(), normalized.yield(), normalized.await())
 }
 
 function statementParams(params: OvsParserParamSource = OVS_DEFAULT_PARAMS, overrides: OvsParserParamOverrides = {}): StatementParamsClass {
     const normalized = withParserParams(params, overrides)
-    return new StatementParamsClass(normalized.__qin_yield(), normalized.__qin_await(), normalized.returnAllowed())
+    return new StatementParamsClass(normalized.yield(), normalized.await(), normalized.returnAllowed())
 }
 
 function declarationParams(params: OvsParserParamSource = OVS_DEFAULT_PARAMS, overrides: OvsParserParamOverrides = {}): DeclarationParamsClass {
     const normalized = withParserParams(params, overrides)
-    return new DeclarationParamsClass(normalized.__qin_yield(), normalized.__qin_await(), normalized.isDefault())
+    return new DeclarationParamsClass(normalized.yield(), normalized.await(), normalized.isDefault())
 }
 
 function tokenNameOf(token: any): string {
@@ -323,7 +322,9 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
     declare getTokenConsumer: () => OvsTokenConsumer
     declare getCurCst: () => any
     declare isEof: () => boolean
+    declare isParserFail: () => boolean
     declare currentTokenIndex: () => number
+    declare getCurrentIndex: () => number
     declare assertCondition: (condition: boolean) => void
     declare assertNoLineBreak: () => void
     declare match: (tokenType: any) => boolean
@@ -346,7 +347,9 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
     declare IdentifierReference: (...args: any[]) => any
     declare ExpressionStatement: (...args: any[]) => any
     declare LabelledStatement: (...args: any[]) => any
-    declare LeftHandSideExpression: (...args: any[]) => any
+    declare MemberExpression: (params: ExpressionParamsClass) => void
+    declare CallExpressionSuffix: (params: ExpressionParamsClass) => void
+    declare tsNonNullExpressionTailStart: () => boolean
     declare consumeIdentifierValue: (value: string) => any
     declare ArrowFormalParameters: (...args: any[]) => any
 
@@ -372,8 +375,23 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         return super.LA(...args)
     }
 
-    _getOrParseTokenEntry(...args: any[]): any {
-        return super._getOrParseTokenEntry(...args)
+    private forOfRhsStart = -1
+
+    _getOrParseTokenEntry(index: number, line: number, column: number, mode: any): any {
+        if (index !== this.forOfRhsStart) return super._getOrParseTokenEntry(index, line, column, mode)
+        const original = super._getOrParseTokenEntry(index, line, column, mode)
+        const name = tokenNameOf(original?.getToken())
+        if (name !== 'Slash' && name !== 'DivideAssign') return original
+
+        // The grammar has consumed the separator. The first RHS token has the regular-expression lexical goal.
+        const regexpMode = SlimeTokensObj.RegularExpressionLiteral.getMode()
+        const previous = this.__qin_field_lastTokenName
+        this.__qin_field_lastTokenName = null
+        try {
+            return super._getOrParseTokenEntry(index, line, column, regexpMode)
+        } finally {
+            this.__qin_field_lastTokenName = previous
+        }
     }
 
     executeRuleWrapper(...args: any[]): any {
@@ -406,6 +424,20 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         return this.getCurCst()
     }
 
+    parseCompleteProgram(): any {
+        let cst: ReturnType<typeof this.OvsProgram>
+        try {
+            cst = this.OvsProgram()
+        } catch (error) {
+            this.rethrowLexicalError('OVS', error)
+            throw error
+        }
+        if (this.isParserFail() || !this.isEof() || cst == null) {
+            throw this.sourceSyntaxError('OVS')
+        }
+        return cst
+    }
+
     private canStartOvsRender(): boolean {
         const first = this.LA(1)
         const cacheKey = tokenIndexOf(first)
@@ -423,10 +455,10 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         if (secondName !== 'LParen') return this.rememberOvsRenderLookahead(cacheKey, hasCacheKey, false)
 
         let depth = 0
-        for (let offset = 2; offset < 256; offset++) {
+        for (let offset = 2; ; offset++) {
             const token = this.LA(offset)
             const name = tokenNameOf(token)
-            if (name === '') return this.rememberOvsRenderLookahead(cacheKey, hasCacheKey, false)
+            if (name === '' || name === 'EOF') return this.rememberOvsRenderLookahead(cacheKey, hasCacheKey, false)
             if (name === 'LParen') {
                 depth++
             } else if (name === 'RParen') {
@@ -437,7 +469,6 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
                 }
             }
         }
-        return this.rememberOvsRenderLookahead(cacheKey, hasCacheKey, false)
     }
 
     private canStartIdentifierReference(params: ExpressionParamsClass, lookaheadOffset: number): boolean {
@@ -459,19 +490,19 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
             if (cached !== undefined) return cached
         }
         if (tokenNameOf(first) !== 'For') return this.rememberForInOfLookahead(cacheKey, hasCacheKey, false)
-        let offset = 2
-        if (tokenNameOf(this.LA(offset)) === 'Await') {
-            offset++
-        }
-        if (tokenNameOf(this.LA(offset)) !== 'LParen') return this.rememberForInOfLookahead(cacheKey, hasCacheKey, false)
+        const second = tokenNameOf(this.LA(2))
+        if (second === 'Await') return this.rememberForInOfLookahead(cacheKey, hasCacheKey, true)
+        if (second !== 'LParen') return this.rememberForInOfLookahead(cacheKey, hasCacheKey, false)
 
-        let parenDepth = 0
+        let parenDepth = 1
         let braceDepth = 0
         let bracketDepth = 0
-        while (offset < 160) {
+        let previousName = 'LParen'
+        let previousWasMemberName = false
+        for (let offset = 3; ; offset++) {
             const token = this.LA(offset)
             const name = tokenNameOf(token)
-            if (!name) return this.rememberForInOfLookahead(cacheKey, hasCacheKey, false)
+            if (name === '' || name === 'EOF') return this.rememberForInOfLookahead(cacheKey, hasCacheKey, false)
 
             if (name === 'LParen') {
                 parenDepth++
@@ -488,11 +519,22 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
                 bracketDepth--
             } else if (parenDepth === 1 && braceDepth === 0 && bracketDepth === 0) {
                 if (name === 'Semicolon') return this.rememberForInOfLookahead(cacheKey, hasCacheKey, false)
-                if (name === 'In' || tokenValueOf(token) === 'of') return this.rememberForInOfLookahead(cacheKey, hasCacheKey, true)
+                if (name === 'In' && previousName !== 'Dot' && previousName !== 'QuestionDot') {
+                    return this.rememberForInOfLookahead(cacheKey, hasCacheKey, true)
+                }
+                if (name === 'IdentifierName' && tokenValueOf(token) === 'of') {
+                    const previousEndsTarget = previousName === 'IdentifierName' || previousName === 'Yield'
+                        || previousName === 'Await' || previousName === 'RBracket'
+                        || previousName === 'RBrace' || previousName === 'RParen' || previousName === 'LogicalNot'
+                    const isBinding = offset === 4 && tokenValueOf(this.LA(3)) === 'let'
+                    if ((previousEndsTarget || previousWasMemberName) && !isBinding) {
+                        return this.rememberForInOfLookahead(cacheKey, hasCacheKey, true)
+                    }
+                }
             }
-            offset++
+            previousWasMemberName = previousName === 'Dot' || previousName === 'QuestionDot'
+            previousName = name
         }
-        return this.rememberForInOfLookahead(cacheKey, hasCacheKey, false)
     }
 
     private rememberOvsRenderLookahead(cacheKey: string, hasCacheKey: boolean, value: boolean): boolean {
@@ -552,7 +594,8 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         const firstValue = tokenValueOf(first)
         const canStartDeclaration = firstName === 'Function'
             || firstName === 'Class'
-            || firstName === 'Let'
+            || this.canStartOvsViewDeclaration()
+            || this.canStartOvsLetDeclaration()
             || firstName === 'Const'
             || (firstValue === 'async' && tokenNameOf(this.LA(2)) === 'Function')
         if (!canStartDeclaration) {
@@ -561,12 +604,27 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         return this.Declaration(this.ovsAwaitDeclarationParams)
     }
 
+    private canStartOvsLetDeclaration(): boolean {
+        return this.canStartLetPatternDeclaration(1)
+            || (this.matchIdentifierValue('let') && this.tokenNameAt(2) === 'IdentifierName'
+                && !this.matchIdentifierValue('as', 2) && !this.matchIdentifierValue('satisfies', 2)
+                && !this.lineBreakBeforeTokenAt(2))
+    }
+
+    private canStartOvsViewDeclaration(): boolean {
+        return this.matchIdentifierValue('view') && this.tokenNameAt(2) === 'IdentifierName'
+            && !this.lineBreakBeforeTokenAt(2)
+    }
+
     @SubhutiRule
     StatementList(params: StatementParamsClass = OVS_DEFAULT_PARAMS as unknown as StatementParamsClass) {
-        while (!this.isEof() && tokenNameOf(this.LA(1)) !== 'RBrace') {
+        while (!this.isParserFail() && !this.isEof() && tokenNameOf(this.LA(1)) !== 'RBrace') {
             const before = this.currentTokenIndex()
             this.StatementListItem(params)
-            this.assertCondition(this.currentTokenIndex() > before)
+            if (this.currentTokenIndex() === before) {
+                this.assertCondition(false)
+                return
+            }
         }
     }
 
@@ -595,6 +653,22 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         if (firstName === 'For') return this.ForStatement(params)
         this.assertCondition(false)
         return this.getCurCst()
+    }
+
+    ForInOfRhs(params: StatementParamsClass): void {
+        if (tokenNameOf(this.LA(1)) === 'In') return super.ForInOfRhs(params)
+        this.ForOfAwaitRhs(params)
+    }
+
+    ForOfAwaitRhs(params: StatementParamsClass): void {
+        this.consumeIdentifierValue('of')
+        const previous = this.forOfRhsStart
+        this.forOfRhsStart = this.getCurrentIndex()
+        try {
+            this.AssignmentExpression(expressionParams(params, { In: true }))
+        } finally {
+            this.forOfRhsStart = previous
+        }
     }
 
 
@@ -693,11 +767,13 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
     @SubhutiRule
     OvsPropertyDefinition(params: OvsParserParamSource = OVS_DEFAULT_PARAMS) {
         const firstName = tokenNameOf(this.LA(1))
-        const secondName = tokenNameOf(this.LA(2))
         if (firstName === 'Ellipsis') {
             this.ovsTokenConsumer().Ellipsis()
             return this.AssignmentExpression(this.ovsAwaitInExpressionParams)
         }
+        const secondName = firstName === 'LBracket'
+            ? this.tokenAfterComputedOvsPropertyName()
+            : tokenNameOf(this.LA(2))
         if (secondName === 'Assign') {
             this.PropertyName(this.ovsAwaitInExpressionParams)
             this.ovsTokenConsumer().Assign()
@@ -707,6 +783,16 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
             return this.MethodDefinition(this.ovsAwaitInExpressionParams)
         }
         return this.IdentifierReference(this.ovsAwaitInExpressionParams)
+    }
+
+    private tokenAfterComputedOvsPropertyName(): string {
+        let depth = 1
+        for (let offset = 2; ; offset++) {
+            const name = tokenNameOf(this.LA(offset))
+            if (name === '' || name === 'EOF') return ''
+            if (name === 'LBracket') depth++
+            if (name === 'RBracket' && --depth === 0) return tokenNameOf(this.LA(offset + 1))
+        }
     }
 
     /**
@@ -833,7 +919,9 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         if (tokenNameOf(this.LA(1)) !== 'RBrace') {
             this.StatementList(this.ovsAwaitReturnStatementParams)
         }
-        return this.getCurCst()
+        const body = this.getCurCst()
+        body.setName('FunctionBody')
+        return body
     }
 
     AsyncFunctionBody(...args: any[]): any {
@@ -847,7 +935,9 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         if (tokenNameOf(this.LA(1)) !== 'RBrace') {
             this.StatementList(this.ovsAwaitReturnStatementParams)
         }
-        return this.getCurCst()
+        const body = this.getCurCst()
+        body.setName('AsyncFunctionBody')
+        return body
     }
 
     /**
@@ -901,7 +991,7 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         const first = this.LA(1)
         const firstName = tokenNameOf(first)
         const firstValue = tokenValueOf(first)
-        if (firstValue === 'view') {
+        if (this.canStartOvsViewDeclaration()) {
             this.OvsViewDeclaration()
             return this.getCurCst()
         }
@@ -917,7 +1007,7 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
             ;(this as any).TSEnumDeclaration()
             return this.getCurCst()
         }
-        if (firstName === 'Const' || firstName === 'Let') {
+        if (firstName === 'Const' || this.canStartOvsLetDeclaration()) {
             this.LexicalDeclaration(this.ovsAwaitInExpressionParams)
             return this.getCurCst()
         }
@@ -936,15 +1026,30 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
     @SubhutiRule
     ExportDeclaration(): any {
         this.ovsTokenConsumer().Export()
-        const firstName = tokenNameOf(this.LA(1))
+        const first = this.LA(1)
+        const firstName = tokenNameOf(first)
+        if (firstName === 'LBrace') {
+            this.NamedExports()
+            if (this.matchIdentifierValue('from')) {
+                this.FromClause()
+                if (this.tokenNameAt(1) === 'With') this.WithClause()
+            }
+            this.SemicolonASI()
+            return this.getCurCst()
+        }
         if (firstName === 'Default') {
             this.ovsTokenConsumer().Default()
             this.OvsRenderFunction(this.ovsAwaitInExpressionParams)
             this.SemicolonASI()
             return this.getCurCst()
         }
-        if (firstName === 'Var' || firstName === 'Let' || firstName === 'Const') {
+        if (firstName === 'Var') {
             this.VariableStatement(this.ovsAwaitStatementParams)
+            return this.getCurCst()
+        }
+        if (firstName === 'Const' || firstName === 'Let'
+            || (firstName === 'IdentifierName' && tokenValueOf(first) === 'let')) {
+            this.LexicalDeclaration(this.ovsAwaitInExpressionParams)
             return this.getCurCst()
         }
         if (firstName === 'Interface') {
@@ -961,6 +1066,41 @@ export default class OvsParser extends CssTsParser<OvsTokenConsumer> {
         }
         this.Declaration(this.ovsAwaitDeclarationParams)
         return this.getCurCst()
+    }
+
+    @SubhutiRule
+    LeftHandSideExpression(params: ExpressionParamsClass) {
+        if (params === this.ovsDisableRenderParams || !this.canStartOvsRender()) {
+            return super.__qin_subhuti_raw_LeftHandSideExpression(params)
+        }
+        return this.OptionalExpression(params)
+    }
+
+    @SubhutiRule
+    OptionalExpression(params: ExpressionParamsClass) {
+        if (params === this.ovsDisableRenderParams || !this.canStartOvsRender()) {
+            return super.__qin_subhuti_raw_OptionalExpression(params)
+        }
+        // The rendering primary consumes its props, so ordinary CallExpression must not claim them.
+        this.MemberExpression(params)
+        while (!this.isParserFail() && this.canStartOvsRenderSuffix()) {
+            this.CallExpressionSuffix(params)
+        }
+        return this.getCurCst()
+    }
+
+    private canStartOvsRenderSuffix(): boolean {
+        switch (tokenNameOf(this.LA(1))) {
+            case 'LParen':
+            case 'LBracket':
+            case 'Dot':
+            case 'QuestionDot':
+            case 'NoSubstitutionTemplate':
+            case 'TemplateHead':
+                return true
+            default:
+                return this.tsNonNullExpressionTailStart()
+        }
     }
 
     /**
@@ -1066,5 +1206,7 @@ __qin_mark_ovs_parser_rule((OvsParser as any).prototype.OvsAsyncFunctionBody, 'O
 __qin_mark_ovs_parser_rule((OvsParser as any).prototype.Statement, 'Statement')
 __qin_mark_ovs_parser_rule((OvsParser as any).prototype.Declaration, 'Declaration')
 __qin_mark_ovs_parser_rule((OvsParser as any).prototype.ExportDeclaration, 'ExportDeclaration')
+__qin_mark_ovs_parser_rule((OvsParser as any).prototype.LeftHandSideExpression, 'LeftHandSideExpression')
+__qin_mark_ovs_parser_rule((OvsParser as any).prototype.OptionalExpression, 'OptionalExpression')
 __qin_mark_ovs_parser_rule((OvsParser as any).prototype.PrimaryExpression, 'PrimaryExpression')
 

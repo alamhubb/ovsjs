@@ -51,6 +51,10 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
      */
     private attrsVarNameCounter: number = 0
 
+    private ovsSyntaxNodeCache: Map<any, boolean> = new Map()
+
+    private ovsOwnedFunctionBodyCache: Map<any, boolean> = new Map()
+
 
 
     // ==================== 状态管理 ====================
@@ -64,6 +68,8 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         this.ovsRenderDomViewDepth = 0
         this.noRenderDepth = 0
         this.attrsVarNameCounter = 0
+        this.ovsSyntaxNodeCache.clear()
+        this.ovsOwnedFunctionBodyCache.clear()
     }
 
     protected enterNoRenderBlock(): void {
@@ -93,15 +99,7 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
     private nextAttrsVarName(): string {
         const index = this.attrsVarNameCounter
         this.attrsVarNameCounter = this.attrsVarNameCounter + 1
-        if (index === 0) return 'temp$$attrs$$0'
-        if (index === 1) return 'temp$$attrs$$1'
-        if (index === 2) return 'temp$$attrs$$2'
-        if (index === 3) return 'temp$$attrs$$3'
-        if (index === 4) return 'temp$$attrs$$4'
-        if (index === 5) return 'temp$$attrs$$5'
-        if (index === 6) return 'temp$$attrs$$6'
-        if (index === 7) return 'temp$$attrs$$7'
-        throw new Error('Too many nested OVS attrs scopes')
+        return 'temp$$attrs$$' + index
     }
 
     private createProgramNode(body: any[]): any {
@@ -143,7 +141,7 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         }
 
         // 2. OVS 后处理：处理顶层表达式和自动导入
-        body = this.processTopLevelAndImports(body)
+        body = this.processTopLevelAndImports(body, cst)
 
         return this.createProgramNode(body as any)
     }
@@ -180,35 +178,16 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         throw new Error(`Expected identifier CST with token value, got ${name}`)
     }
 
-    private collectProgramBody(cst: OvsCst | undefined): any[] {
-        if (cst === null || cst === undefined) return []
+    private collectProgramBody(cst: OvsCst | undefined, body: any[] = []): any[] {
+        if (cst === null || cst === undefined) return body
         if (this.isProgramBodyItemCst(cst)) {
-            return this.createProgramBodyItemAst(cst)
-        }
-        const body: any[] = []
-        const children = this.rootCstChildren(cst)
-        for (let index = 0; index < children.length; index++) {
-            const childBody: any[] = this.collectProgramBody(children[index])
-            const item0 = childBody[0]
-            if (item0 !== undefined) body.push(item0)
-            const item1 = childBody[1]
-            if (item1 !== undefined) body.push(item1)
-            const item2 = childBody[2]
-            if (item2 !== undefined) body.push(item2)
-            const item3 = childBody[3]
-            if (item3 !== undefined) body.push(item3)
-            const item4 = childBody[4]
-            if (item4 !== undefined) body.push(item4)
-            const item5 = childBody[5]
-            if (item5 !== undefined) body.push(item5)
-            const item6 = childBody[6]
-            if (item6 !== undefined) body.push(item6)
-            const item7 = childBody[7]
-            if (item7 !== undefined) body.push(item7)
-            const overflow = childBody[8]
-            if (overflow !== undefined) {
-                throw new Error('OVS program body child produced more than 8 statements')
+            for (const item of this.createProgramBodyItemAst(cst)) {
+                if (item !== undefined) body.push(item)
             }
+            return body
+        }
+        for (const child of this.rootCstChildren(cst)) {
+            this.collectProgramBody(child, body)
         }
         return body
     }
@@ -218,10 +197,13 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         const name = this.rootCstName(cst)
         return name === 'ImportDeclaration'
             || name === 'ExportDeclaration'
+            || name === 'ClassDeclaration'
+            || name === 'HoistableDeclaration'
             || name === 'VariableStatement'
             || name === 'LexicalDeclaration'
             || name === 'VariableDeclaration'
             || name === 'OvsRenderStatement'
+            || name === 'OvsViewDeclaration'
             || name === 'ReturnStatement'
             || name === 'ExpressionStatement'
             || name === 'BlockStatement'
@@ -243,8 +225,7 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
     }
 
     private createProgramBodyItemAst(cst: OvsCst): any[] {
-        const cstName = this.rootCstName(cst)
-        const exportNode = this.rootFindFirstCst(cst, 'ExportDeclaration')
+        const exportNode = this.unwrapNestedCst(this.rootFindFirstCst(cst, 'ExportDeclaration'), 'ExportDeclaration')
         if (exportNode !== null && exportNode !== undefined) {
             if (this.isExportDefaultOvsRender(exportNode)) {
                 return [normalizeGeneratedAst(this.createExportOvsRenderAst(exportNode) as any) as any]
@@ -254,11 +235,10 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
             }
             return this.createBaseProgramBodyItems(exportNode)
         }
-        const directRender = this.findDirectWrappedStatementCst(cst, 'OvsRenderStatement')
-            ?? this.rootFindFirstCst(cst, 'OvsRenderStatement')
+        const directRender = this.rootHasCstName(cst, 'OvsRenderStatement') ? cst : undefined
         if (directRender !== null && directRender !== undefined) {
             return [this.createExpressionStatementNode(
-                this.createOvsRenderDomViewDeclarationAst(directRender),
+                this.createOvsRenderDomViewDeclarationAst(directRender, true),
                 cstLocOf(directRender) ?? null
             ) as any]
         }
@@ -273,21 +253,6 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
             }
         }
         return this.createBaseProgramBodyItems(cst)
-    }
-
-    private findDirectWrappedStatementCst(cst: OvsCst | undefined, targetName: string): OvsCst | undefined {
-        if (cst === null || cst === undefined) return undefined
-        const name = this.rootCstName(cst)
-        if (name === targetName) return cst
-        const children = this.rootCstChildren(cst)
-        for (let index = 0; index < children.length; index++) {
-            const child = children[index]
-            const childName = this.rootCstName(child)
-            if (childName === targetName) return child
-            const found = this.findDirectWrappedStatementCst(child, targetName)
-            if (found !== null && found !== undefined) return found
-        }
-        return undefined
     }
 
     private createBaseProgramBodyItems(cst: OvsCst): any[] {
@@ -329,15 +294,22 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
 
     private containsOvsSyntaxNode(cst: OvsCst | undefined): boolean {
         if (cst === null || cst === undefined) return false
+        const cached = this.ovsSyntaxNodeCache.get(cst)
+        if (cached !== undefined) return cached
         const name = this.rootCstName(cst)
         if (name === 'OvsRenderStatement' || name === 'OvsRenderFunction' || name === 'OvsViewDeclaration'
             || name === 'OvsFunctionBody' || name === 'OvsAsyncFunctionBody' || name === 'NoRenderBlock') {
+            this.ovsSyntaxNodeCache.set(cst, true)
             return true
         }
         const children = this.rootCstChildren(cst)
         for (let index = 0; index < children.length; index++) {
-            if (this.containsOvsSyntaxNode(children[index])) return true
+            if (this.containsOvsSyntaxNode(children[index])) {
+                this.ovsSyntaxNodeCache.set(cst, true)
+                return true
+            }
         }
+        this.ovsSyntaxNodeCache.set(cst, false)
         return false
     }
 
@@ -431,7 +403,7 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
     createExportDeclarationAst(cst: OvsCst | undefined): any {
         if (cst === null || cst === undefined) return null
         const name = this.rootCstName(cst)
-        if (name === 'Declaration' || name === 'HoistableDeclaration') {
+        if (name === 'Declaration' || name === 'StandardDeclaration' || name === 'HoistableDeclaration') {
             const children = this.rootCstChildren(cst)
             for (let index = 0; index < children.length; index++) {
                 const child = children[index]
@@ -652,7 +624,8 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
     createDeclarationAst(cst: OvsCst): any {
         // Declaration -> OvsViewDeclaration | VariableDeclaration | FunctionDeclaration | ...
         let first = cst
-        while (this.rootHasCstName(first, 'Declaration')) {
+        while (this.rootHasCstName(first, 'Declaration') || this.rootHasCstName(first, 'StandardDeclaration')
+            || this.rootHasCstName(first, 'HoistableDeclaration')) {
             const children = this.rootCstChildren(first)
             let child: OvsCst | undefined = undefined
             for (let index = 0; index < children.length; index++) {
@@ -672,6 +645,10 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         if (this.rootHasCstName(first, 'VariableStatement') || this.rootHasCstName(first, 'LexicalDeclaration') || this.rootHasCstName(first, 'VariableDeclaration')) {
             return this.createVariableDeclarationAst(first)
         }
+        if (this.rootHasCstName(first, 'FunctionDeclaration') || this.rootHasCstName(first, 'AsyncFunctionDeclaration')
+            || this.rootHasCstName(first, 'GeneratorDeclaration') || this.rootHasCstName(first, 'AsyncGeneratorDeclaration')) {
+            return super.createFunctionDeclarationAst(first)
+        }
         return super.createDeclarationAst(first)
         // 调用基类方法（来自CssTsCstToAst或更底层）
     }
@@ -683,6 +660,7 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
      * 输出：const ComponentName = defineOvsComponent(props => { ... return div(...) })
      */
     protected createOvsViewDeclarationAst(cst: OvsCst): any {
+        this.hasOvsSyntax = true
         this.hasOvsSyntax = true
 
         const children = this.rootCstChildren(cst)
@@ -735,33 +713,15 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         let functionBodyStatements: any[] = []
 
         if (statementListCst !== null && statementListCst !== undefined) {
-            // 转换 StatementList
             functionBodyStatements = this.createStatementListAst(statementListCst)
         }
 
-        // 4. 处理函数体：检查最后一条语句
-        // 如果最后一条是 ExpressionStatement 且表达式是 OvsRenderFunction 调用，
-        // 需要将其转换为 return 语句
         if (functionBodyStatements.length > 0) {
             const lastStmt = functionBodyStatements[functionBodyStatements.length - 1]
-
-            // 检查是否是 ExpressionStatement
             if (this.readAstType(lastStmt) === 'ExpressionStatement') {
-                const expr = this.readAstField(lastStmt, 'expression') as any
-
-                // 检查是否是 CallExpression（OvsRenderFunction 转换后的结果）
-                    // 将表达式包装成箭头函数：() => expr
-                const arrowFunc = this.createArrowFunctionExpressionAst(
-                        [],
-                        expr,
-                        true,
-                        false,
-                        cstLocOf(cst) ?? null
-                    )
-
-                    // 将最后的表达式语句转换为 return () => expr
+                const expression = this.readAstField(lastStmt, 'expression')
                 functionBodyStatements[functionBodyStatements.length - 1] =
-                    this.createReturnStatementNode(arrowFunc, cstLocOf(cst))
+                    this.createReturnStatementNode(expression, cstLocOf(cst))
             }
         }
 
@@ -892,7 +852,7 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
     /**
      * 转换 OvsRenderDomViewDeclaration 为表达式或 IIFE
      */
-    protected createOvsRenderDomViewDeclarationAst(cst: OvsCst): any {
+    protected createOvsRenderDomViewDeclarationAst(cst: OvsCst, topLevel = false, immediate = false): any {
         this.hasOvsSyntax = true
 
         const cstName = this.rootCstName(cst)
@@ -931,7 +891,9 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
         const attrsVarName = this.nextAttrsVarName()
 
         const savedNoRenderDepth = this.noRenderDepth
+        const savedControlFlowDepth = this.renderControlFlowDepth
         this.noRenderDepth = 0
+        this.renderControlFlowDepth = 0
 
         try {
             const statementListName = 'StatementList'
@@ -955,11 +917,26 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
             if (!needsComplexMode) {
                 return this.createSimpleView(id, bodyStatements, attrsVarName, componentProps)
             } else {
-                return this.createComplexIIFE(id, bodyStatements, attrsVarName, componentProps)
+                // Let the surrounding control-flow callback evaluate the tag and its props.
+                // In particular, a throw from a prop initializer belongs to the enclosing try.
+                const onlyAppends = (topLevel || savedControlFlowDepth > 0) && bodyStatements.every(statement => {
+                    const expression = this.readAstField(statement, 'expression')
+                    const callee = this.readAstField(expression, 'callee')
+                    return this.readAstType(statement) === 'ExpressionStatement'
+                        && this.readAstType(expression) === 'CallExpression'
+                        && this.readAstType(callee) === 'MemberExpression'
+                        && this.readAstField(this.readAstField(callee, 'object'), 'name') === 'children'
+                        && this.readAstField(this.readAstField(callee, 'property'), 'name') === 'push'
+                })
+                return this.createComplexIIFE(
+                    id, bodyStatements, attrsVarName, componentProps,
+                    !immediate && !onlyAppends
+                )
             }
         } finally {
             this.ovsRenderDomViewDepth = this.ovsRenderDomViewDepth - 1
             this.noRenderDepth = savedNoRenderDepth
+            this.renderControlFlowDepth = savedControlFlowDepth
         }
     }
 
@@ -969,6 +946,7 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
             || name === 'OvsFunctionBody'
             || name === 'AsyncFunctionBody'
             || name === 'OvsAsyncFunctionBody'
+            || name === 'FunctionStatementList'
             || name === 'Block'
             || name === 'BlockStatement'
             || name === 'ConciseBody'
@@ -977,16 +955,25 @@ export class OvsCstToSlimeAst extends OvsCstToSlimeAstImport {
 
     private isOvsOwnedFunctionBody(cst: OvsCst | undefined): boolean {
         const name = this.rootCstName(cst)
-        return name === 'OvsFunctionBody' || name === 'OvsAsyncFunctionBody'
+        return name === 'FunctionBody' || name === 'AsyncFunctionBody'
     }
 
     private containsOvsOwnedFunctionBody(cst: OvsCst | undefined): boolean {
         if (cst === null || cst === undefined) return false
-        if (this.isOvsOwnedFunctionBody(cst)) return true
+        const cached = this.ovsOwnedFunctionBodyCache.get(cst)
+        if (cached !== undefined) return cached
+        if (this.isOvsOwnedFunctionBody(cst)) {
+            this.ovsOwnedFunctionBodyCache.set(cst, true)
+            return true
+        }
         const children = this.rootCstChildren(cst)
         for (let index = 0; index < children.length; index++) {
-            if (this.containsOvsOwnedFunctionBody(children[index])) return true
+            if (this.containsOvsOwnedFunctionBody(children[index])) {
+                this.ovsOwnedFunctionBodyCache.set(cst, true)
+                return true
+            }
         }
+        this.ovsOwnedFunctionBodyCache.set(cst, false)
         return false
     }
 

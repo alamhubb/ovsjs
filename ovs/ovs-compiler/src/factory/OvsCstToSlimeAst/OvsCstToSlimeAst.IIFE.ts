@@ -1,4 +1,5 @@
 import { OvsCstToSlimeAstJudgement } from './OvsCstToSlimeAst.Judgement'
+import { com_slime_parser_cstToAst_SlimeAstCreateUtils as GeneratedSlimeAstCreateUtils } from '@qin/generated-qin-parser-ts/SlimeAstCreateUtils'
 
 /**
  * OVS IIFE 构建层
@@ -56,13 +57,14 @@ export abstract class OvsCstToSlimeAstIIFE extends OvsCstToSlimeAstJudgement {
         id: any,
         statements: any[],
         attrsVarName: string | null,
-        componentProps: any
+        componentProps: any,
+        deferRender: boolean
     ): any
 
     /**
      * 创建 IIFE
      */
-    protected createIIFE(body: any[]): any {
+    protected createIIFE(body: any[], deferRender = true): any {
         let loc: any = undefined
         // 创建函数体的 BlockStatement
         const blockStatement = this.createBlockStatementNode(body, loc)
@@ -76,17 +78,16 @@ export abstract class OvsCstToSlimeAstIIFE extends OvsCstToSlimeAstJudgement {
             loc ?? null
         )
 
-        const defineCall = this.createCallExpressionNode(
-            this.createIdentifierNode('defineOvsComponent'),
-            this.createCallArguments([arrowFunction])
-        )
+        if (!deferRender) {
+            return this.createCallExpressionNode(
+                GeneratedSlimeAstCreateUtils.createParenthesizedExpression(arrowFunction, null),
+                []
+            )
+        }
 
         return this.createCallExpressionNode(
-            defineCall,
-            this.createCallArguments([
-                this.createObjectExpressionNode([]),
-                this.createArrayExpressionNode([])
-            ])
+            this.createIdentifierNode('defineReactiveExpression'),
+            this.createCallArguments([arrowFunction])
         )
     }
 

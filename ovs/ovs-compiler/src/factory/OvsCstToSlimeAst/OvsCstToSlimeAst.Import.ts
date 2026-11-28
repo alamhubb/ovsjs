@@ -1,5 +1,6 @@
 import { com_slime_parser_cstToAst_SlimeAstCreateUtils as GeneratedSlimeAstCreateUtils } from "@qin/generated-qin-parser-ts/SlimeAstCreateUtils"
 import { com_slime_ast_nodes_misc_ImportSpecifier as GeneratedSlimeImportSpecifier } from "@qin/generated-qin-parser-ts/com/slime/ast/nodes/misc/ImportSpecifier"
+import { cstChildrenOf, cstValueOf, type OvsCst } from "./cst-utils"
 import { OvsCstToSlimeAstStatement } from "./OvsCstToSlimeAst.Statement"
 
 /**
@@ -34,11 +35,11 @@ export abstract class OvsCstToSlimeAstImport extends OvsCstToSlimeAstStatement {
      * 
      * 职责分离：
      * 1. ensureRequiredImports - 自动添加导入（不改变语句顺序）
-     * 2. wrapAsDefineOvsComponent - 包装成组件（内部会重排序）
+     * 2. wrapAsDefineOvsComponent - 按源码顺序包装成组件
      * 
      * 只有在需要包装时才会重排序，避免普通 JS 代码被错误重排
      */
-    protected processTopLevelAndImports(body: any[]): any[] {
+    protected processTopLevelAndImports(body: any[], root: OvsCst): any[] {
         // 如果没有使用 OVS 语法，直接返回原始 body，保持语句顺序不变
         if (!this.usesOvsSyntax()) {
             return body
@@ -47,9 +48,9 @@ export abstract class OvsCstToSlimeAstImport extends OvsCstToSlimeAstStatement {
         // 1. 自动添加导入（不改变其他语句顺序）
         body = this.ensureRequiredImports(body)
 
-        // 2. 如果需要包装，才做包装（包装内部会重排序）
+        // 2. 如果需要包装，才做包装
         if (this.shouldWrapAsComponent(body)) {
-            body = this.wrapAsDefineOvsComponent(body)
+            body = this.wrapAsDefineOvsComponent(body, root)
         }
 
         return body
@@ -118,79 +119,42 @@ export abstract class OvsCstToSlimeAstImport extends OvsCstToSlimeAstStatement {
         return result
     }
 
-    /**
-     * 包装成 defineOvsComponent 导出
-     * 
-     * 将顶层表达式包装成：
-     * export default defineOvsComponent((props) => {
-     *   // declarations 放这里
-     *   return expression
-     * })
-     * 
-     * 注意：只有这个方法内部会重排序（imports → export default）
-     */
-    private wrapAsDefineOvsComponent(body: any[]): any[] {
-        // 分类语句
-        let imports: any[] = []
-        let declarations: any[] = []
-        let expressions: any[] = []
-        let otherStatements: any[] = []
-
-        for (const stmt of body) {
-            const type = this.readAstType(stmt)
-            if (type === 'ImportDeclaration') {
-                imports.push(stmt as any)
-            } else if (type === 'VariableDeclaration' ||
-                type === 'FunctionDeclaration' ||
-                type === 'ClassDeclaration') {
-                declarations.push(stmt)
-            } else if (type === 'ExpressionStatement') {
-                expressions.push(stmt as any)
-            } else {
-                otherStatements.push(stmt)
-            }
-        }
-
-        // 确保有 defineOvsComponent 导入
-        imports = this.ensureDefineOvsComponentImport(imports)
-
-        // 提取表达式值
-        const exprValues: any[] = []
-        for (let index = 0; index < expressions.length; index++) {
-            const expressionStatement = expressions[index] as any
-            if (this.readAstType(expressionStatement) === 'ExpressionStatement') {
-                exprValues.push(this.readAstField(expressionStatement, 'expression'))
-            } else {
-                exprValues.push(expressionStatement)
-            }
-        }
-
-        // 处理单个或多个表达式
-        let finalExpr: any
-        if (exprValues.length === 1) {
-            finalExpr = exprValues[0]
-        } else {
-            // 多个表达式，使用数组形式
-            // 注意：如果需要Fragment包装，用户应自行导入并使用
-            const elements: any[] = []
-            for (let index = 0; index < exprValues.length; index++) {
-                const commaToken = index < exprValues.length - 1 ? this.createCommaToken() : undefined
-                elements.push(this.createArrayElementNode(exprValues[index], commaToken))
-            }
-            finalExpr = this.createArrayExpressionNode(elements)
-        }
-
-        // 创建 defineOvsComponent 包装
-        // 新的运行时：直接 return finalExpr（VNode）
-        const returnStmt = this.createReturnStatementNode(finalExpr)
+    private wrapAsDefineOvsComponent(body: any[], root: OvsCst): any[] {
+        const imports: any[] = []
         const blockBody: any[] = []
-        for (let index = 0; index < declarations.length; index++) {
-            blockBody.push(declarations[index])
+        const tail: any[] = []
+        let results: string | undefined
+        for (const statement of body) {
+            const type = this.readAstType(statement)
+            if (type === 'ImportDeclaration') {
+                imports.push(statement)
+                continue
+            }
+            if (type === 'ExpressionStatement') {
+                const expression = this.readAstField(statement, 'expression')
+                if (!this.isSideEffectExpression(expression)) {
+                    if (results === undefined) tail.push(expression)
+                    else {
+                        const push = this.createMemberExpressionNode(
+                            this.createIdentifierNode(results), undefined, this.createIdentifierNode('push')
+                        )
+                        blockBody.push(this.createExpressionStatementNode(
+                            this.createCallExpressionNode(push, this.createCallArguments([expression]))
+                        ))
+                    }
+                    continue
+                }
+            }
+            if (tail.length > 0) {
+                results = this.rootRenderResultsName(root)
+                blockBody.push(this.createConstDeclaration(results, this.createArrayExpressionNode(tail)))
+                tail.length = 0
+            }
+            blockBody.push(statement)
         }
-        for (let index = 0; index < otherStatements.length; index++) {
-            blockBody.push(otherStatements[index])
-        }
-        blockBody.push(returnStmt)
+        const rendered = results !== undefined ? this.createIdentifierNode(results)
+            : tail.length === 1 ? tail[0] : this.createArrayExpressionNode(tail)
+        blockBody.push(this.createReturnStatementNode(rendered))
         const blockStatement = this.createBlockStatementNode(blockBody)
         const arrowFunction = this.createArrowFunctionExpressionAst(
             [this.createIdentifierNode('props')],
@@ -214,6 +178,26 @@ export abstract class OvsCstToSlimeAstImport extends OvsCstToSlimeAstStatement {
                 declaration: defineOvsCall
             } as any)
         return result
+    }
+
+    private rootRenderResultsName(root: OvsCst): string {
+        const names = new Set<string>()
+        const pending = [root]
+        while (pending.length > 0) {
+            const node = pending.pop()
+            const value = cstValueOf(node)
+            if (value !== undefined && (value.includes('\\') || value.startsWith('__ovsRootChildren'))) {
+                names.add(value.replace(/\\u(?:\{([\da-f]+)\}|([\da-f]{4}))/gi,
+                    (raw, extended, basic) => {
+                        const codePoint = Number.parseInt(extended ?? basic, 16)
+                        return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : raw
+                    }))
+            }
+            pending.push(...cstChildrenOf(node))
+        }
+        let name = '__ovsRootChildren'
+        for (let suffix = 1; names.has(name); suffix++) name = '__ovsRootChildren' + suffix
+        return name
     }
 
     /**

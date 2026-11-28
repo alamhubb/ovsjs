@@ -1,10 +1,5 @@
-import { CssTsCstToAst, normalizeGeneratedAst } from "cssts-compiler"
+import { CssTsCstToAst, normalizeGeneratedAst, normalizeGeneratedAstType, readGeneratedField } from "cssts-compiler"
 import { com_slime_parser_cstToAst_SlimeAstCreateUtils as GeneratedSlimeAstCreateUtils } from "@qin/generated-qin-parser-ts/SlimeAstCreateUtils"
-
-declare function __qin_ast_type_of__(node: any): any
-declare function __qin_ast_body_of__(node: any): any
-declare function __qin_ast_expression_of__(node: any): any
-declare function __qin_ast_name_of__(node: any): any
 
 /**
  * OVS AST 辅助方法基类
@@ -14,47 +9,12 @@ declare function __qin_ast_name_of__(node: any): any
 export abstract class OvsCstToSlimeAstHelpers extends CssTsCstToAst {
 
     protected readAstField(node: any, fieldName: string): any {
-        if (node === null || node === undefined) return undefined
-        if (fieldName === 'type') {
-            const type = __qin_ast_type_of__(node)
-            if (type === null || type === undefined) return undefined
-            return '' + type
-        }
-        if (fieldName === 'body') {
-            return __qin_ast_body_of__(node)
-        }
-        if (fieldName === 'expression') {
-            return __qin_ast_expression_of__(node)
-        }
-        if (fieldName === 'name') {
-            return __qin_ast_name_of__(node)
-        }
-        throw new Error('Unsupported static OVS AST field: ' + fieldName)
+        const value = readGeneratedField(node, fieldName)
+        return fieldName === 'type' ? normalizeGeneratedAstType(value) : value
     }
 
     protected readAstType(node: any): string | undefined {
-        const rawValue = this.readAstField(node, 'type')
-        if (typeof rawValue !== 'string') return undefined
-        const value: string = rawValue as string
-        if (value === 'PROGRAM') return 'Program'
-        if (value === 'IDENTIFIER') return 'Identifier'
-        if (value === 'LITERAL') return 'Literal'
-        if (value === 'ARRAY_EXPRESSION') return 'ArrayExpression'
-        if (value === 'OBJECT_EXPRESSION') return 'ObjectExpression'
-        if (value === 'ARROW_FUNCTION_EXPRESSION') return 'ArrowFunctionExpression'
-        if (value === 'CALL_EXPRESSION') return 'CallExpression'
-        if (value === 'MEMBER_EXPRESSION') return 'MemberExpression'
-        if (value === 'EXPRESSION_STATEMENT') return 'ExpressionStatement'
-        if (value === 'BLOCK_STATEMENT') return 'BlockStatement'
-        if (value === 'RETURN_STATEMENT') return 'ReturnStatement'
-        if (value === 'VARIABLE_DECLARATION') return 'VariableDeclaration'
-        if (value === 'FUNCTION_DECLARATION') return 'FunctionDeclaration'
-        if (value === 'CLASS_DECLARATION') return 'ClassDeclaration'
-        if (value === 'IMPORT_DECLARATION') return 'ImportDeclaration'
-        if (value === 'EXPORT_DEFAULT_DECLARATION') return 'ExportDefaultDeclaration'
-        if (value === 'EXPORT_NAMED_DECLARATION') return 'ExportNamedDeclaration'
-        if (value === 'PROPERTY') return 'Property'
-        return value
+        return this.readAstField(node, 'type')
     }
 
     // ==================== 公共 AST 创建方法 ====================

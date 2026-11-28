@@ -30,7 +30,7 @@ import {
 } from "slime-ast";
 import { SubhutiMatchToken } from "subhuti";
 import { registerSlimeCstToAstUtil, type SlimeCstToAst } from "@qin/generated-qin-parser-ts/SlimeCstToAstBridge";
-import { CsstsInit, normalizeGeneratedAst, normalizeGeneratedCst, registerCssTsCstToAst } from "cssts-compiler";
+import { CsstsInit, importJavaParserCst, normalizeGeneratedAst, normalizeGeneratedCst, registerCssTsCstToAst } from "cssts-compiler";
 
 // ==================== 内部工具函数 ====================
 
@@ -370,28 +370,38 @@ function createOvsCstToSlimeAst(): any {
     return instance
 }
 
-function ovsTransformFileWithProfile(code: string, profile?: OvsTransformProfileCheckpoint): ovsTransformBaseResult {
+export interface OvsParsedInput {
+    source: string
+    cst: any
+    tokens: SubhutiMatchToken[]
+}
+
+function ovsTransformFileWithProfile(code: string, profile?: OvsTransformProfileCheckpoint, parsedInput?: OvsParsedInput): ovsTransformBaseResult & { usedAtoms: Set<string> } {
     const parseStarted = ovsNow()
-    const parser = new OvsParser(code)
-    let curCst = normalizeGeneratedCst(parser.OvsProgram())
-    const tokens = parser.getParsedTokens()
+    if (parsedInput !== undefined && parsedInput.source !== code) {
+        throw new Error('OVS parsed input belongs to a different source')
+    }
+    const parser = parsedInput === undefined ? new OvsParser(code) : undefined
+    const curCst = normalizeGeneratedCst(parsedInput === undefined ? parser!.parseCompleteProgram() : importJavaParserCst(parsedInput.cst))
+    const tokens = parsedInput === undefined ? parser!.parsedTokens : parsedInput.tokens
     const tokenCount = ovsTokenCount(tokens)
     emitOvsTransformProfile(profile, "parse+cst", parseStarted, "tokens=" + tokenCount + ", chars=" + code.length)
-    if (profile !== null && profile !== undefined) {
+    if (parser !== undefined && profile !== null && profile !== undefined) {
         const cacheStats = parser.getCacheStats()
         if (cacheStats !== null && cacheStats !== undefined && cacheStats !== "") {
             emitOvsTransformProfile(profile, "parser-cache", parseStarted, cacheStats)
         }
     }
-    if (tokenCount === 0) return { ast: null, tokens: tokens }
+    if (tokenCount === 0) return { ast: null, tokens, usedAtoms: new Set() }
 
     const astStarted = ovsNow()
     console.error("[QinProfile] create-ovs-helper file-start")
-    const ovsCstToSlimeAst: any = createOvsCstToSlimeAst()
+    const ovsCstToSlimeAst = createOvsCstToSlimeAst()
+    registerSlimeCstToAstUtil(ovsCstToSlimeAst as unknown as SlimeCstToAst)
     console.error("[QinProfile] create-ovs-helper file-after-helper")
     let ast = normalizeGeneratedAst(ovsCstToSlimeAst.toOvsFileAst(curCst))
     emitOvsTransformProfile(profile, "cst-to-ast", astStarted, "body=" + ovsProgramBodyCount(ast))
-    return { ast, tokens }
+    return { ast, tokens, usedAtoms: ovsCstToSlimeAst.getUsedAtoms() }
 }
 
 /**
@@ -402,8 +412,8 @@ function ovsTransformFileWithProfile(code: string, profile?: OvsTransformProfile
  */
 export function ovsTransformBase(code: string): ovsTransformBaseResult {
     const parser = new OvsParser(code)
-    let curCst = normalizeGeneratedCst(parser.OvsProgram())
-    const tokens = parser.getParsedTokens()
+    const curCst = normalizeGeneratedCst(parser.parseCompleteProgram())
+    const tokens = parser.parsedTokens
     if (ovsTokenCount(tokens) === 0) return { ast: null, tokens: tokens }
     const ovsCstToSlimeAst: any = createOvsCstToSlimeAst()
     let ast = normalizeGeneratedAst(ovsCstToSlimeAst.toOvsProgram(curCst))
@@ -417,11 +427,14 @@ export function ovsTransformBase(code: string): ovsTransformBaseResult {
  * 适用场景：vite 插件、实际编译
  */
 export function ovsTransformFile(code: string): ovsTransformBaseResult {
-    return ovsTransformFileWithProfile(code)
+    const { ast, tokens } = ovsTransformFileWithProfile(code)
+    return { ast, tokens }
 }
 
 /** Vite 插件转换选项 */
 export interface VitePluginOvsTransformOptions {
+    /** A host parser may provide its validated CST and source tokens. */
+    parsedInput?: OvsParsedInput
     /** 共享的样式集合，用于收集 css {} 中的原子类名 */
     globalStyles?: Set<string>
     /** CSSTS compiler options used by the standard OVS transform path. */
@@ -443,40 +456,10 @@ export function vitePluginOvsTransform(code: string, options?: VitePluginOvsTran
     }) as any)
     emitOvsTransformProfile(profile, "cssts-init", initStarted)
 
-    // 确保 OvsCstToSlimeAst 被注册（防止被其他模块覆盖，如 cssts-compiler 的 transformCssTs）
-    const createStarted = ovsNow()
-    emitOvsTransformProfile(profile, "ovs-ast-create-start", createStarted)
-    let ovsCstToSlimeAst: any
-    try {
-        ovsCstToSlimeAst = createOvsCstToSlimeAst()
-    } catch (error) {
-        console.error("[QinProfile] ovs-ast-create failed", error)
-        throw error
-    }
-    emitOvsTransformProfile(profile, "ovs-ast-create", createStarted)
-    const registerStarted = ovsNow()
-    emitOvsTransformProfile(profile, "ovs-ast-register-start", registerStarted)
-    registerOvsCstToSlimeAst(ovsCstToSlimeAst)
-    emitOvsTransformProfile(profile, "ovs-ast-register", registerStarted)
-    registerSlimeCstToAstUtil(ovsCstToSlimeAst as unknown as SlimeCstToAst)
-    emitOvsTransformProfile(profile, "register-cst-to-ast", registerStarted)
-
-    // 转换前清空 usedAtoms
-    const clearStarted = ovsNow()
-    try {
-        console.error("[QinProfile] create-ovs-helper clear-start")
-        ovsCstToSlimeAst.clearUsedAtoms()
-        console.error("[QinProfile] create-ovs-helper clear-done")
-    } catch (error) {
-        console.error("[QinProfile] ovs-clear-used-atoms failed", error)
-        throw error
-    }
-    emitOvsTransformProfile(profile, "clear-used-atoms", clearStarted)
-
     // 使用 toFileAst 进行完整转换（包含导入处理和组件包装）
     const transformStarted = ovsNow()
     console.error("[QinProfile] transform-call-start", typeof ovsTransformFileWithProfile)
-    let codeResult = ovsTransformFileWithProfile(code, profile)
+    let codeResult = ovsTransformFileWithProfile(code, profile, hasOptions ? options.parsedInput : undefined)
     console.error("[QinProfile] transform-call-done")
     emitOvsTransformProfile(profile, "ovs-transform-file", transformStarted)
     let ast = codeResult.ast
@@ -485,7 +468,7 @@ export function vitePluginOvsTransform(code: string, options?: VitePluginOvsTran
     // 把收集到的 usedAtoms 写入共享的 globalStyles
     if (globalStyles !== null && globalStyles !== undefined) {
         const atomsStarted = ovsNow()
-        const usedAtoms = ovsCstToSlimeAst.getUsedAtoms()
+        const usedAtoms = codeResult.usedAtoms
         for (const atom of usedAtoms) {
             globalStyles.add(atom)
         }

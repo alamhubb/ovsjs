@@ -7,6 +7,7 @@ import { OvsParser } from '../src/index.ts'
 import { CssTsParser } from 'cssts-compiler'
 import { SlimeJavascriptParser } from '@qin/generated-qin-parser-ts'
 import { ovsInheritedSyntaxSource } from './generated-parser-chain-fixture.ts'
+import './test-complete-program.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)

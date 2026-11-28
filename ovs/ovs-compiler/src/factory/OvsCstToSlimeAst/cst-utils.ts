@@ -1,13 +1,6 @@
 export type OvsCst = any
 
-import { normalizeGeneratedCst } from "cssts-compiler";
-
-declare function __qin_cst_name_of__(cst: any): any
-declare function __qin_cst_value_of__(cst: any): any
-declare function __qin_cst_children_of__(cst: any): any
-declare function __qin_cst_loc_of__(cst: any): any
-declare function __qin_collection_to_array__(value: any): any[]
-declare function __qin_ast_type_of__(node: any): any
+import { javaListToArray, normalizeGeneratedAstType, normalizeGeneratedCst, readGeneratedField } from "cssts-compiler";
 
 function isDescriptorText(value: any): boolean {
     return typeof value === 'string' && value.startsWith('{__qin_accessor_descriptor=')
@@ -19,31 +12,27 @@ function toTextValue(value: any): string | undefined {
 }
 
 export function cstNameOf(cst: OvsCst | undefined): string | undefined {
-    if (cst === null || cst === undefined) return undefined
-    return toTextValue(__qin_cst_name_of__(cst))
+    return toTextValue(cst?.getName?.())
 }
 
 export function cstValueOf(cst: OvsCst | undefined): string | undefined {
-    if (cst === null || cst === undefined) return undefined
-    return toTextValue(__qin_cst_value_of__(cst))
+    return toTextValue(cst?.getValue?.())
 }
 
 export function toArray<T = any>(value: any): T[] {
-    return __qin_collection_to_array__(value) as T[]
+    return javaListToArray<T>(value)
 }
 
 export function cstChildrenOf(cst: OvsCst | undefined): OvsCst[] {
     if (cst === null || cst === undefined) return []
-    return toArray<OvsCst>(__qin_cst_children_of__(cst)).map(child => {
-        const astType = __qin_ast_type_of__(child)
-        if (astType !== null && astType !== undefined && ('' + astType).length > 0) return child
+    return toArray<OvsCst>(cst.getChildren?.()).map(child => {
+        if (normalizeGeneratedAstType(readGeneratedField(child, 'type')) !== undefined) return child
         return normalizeGeneratedCst(child)
     })
 }
 
 export function cstLocOf(cst: OvsCst | undefined): any {
-    if (cst === null || cst === undefined) return undefined
-    return __qin_cst_loc_of__(cst)
+    return cst?.getLoc?.()
 }
 
 export function isCstNamed(cst: OvsCst | undefined, name: string): boolean {

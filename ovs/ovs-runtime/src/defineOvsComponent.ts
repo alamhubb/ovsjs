@@ -177,13 +177,8 @@ function createCallable(rawComponent: Component): any {
  */
 export function defineOvsComponent(factory: OvsComponentFactory): OvsCallableComponent {
     const component = defineComponent((props, { slots, attrs }) => {
-        const unifiedProps = unifyProps(props, attrs, slots)
-
-        // factory 在 setup 中执行（只执行一次），返回 VNode
-        const render = () => factory(unifiedProps)
-
-        // 自动包装为渲染函数
-        return render
+        // Read current inputs during render so parent updates reach the factory.
+        return () => factory(unifyProps(props, attrs, slots))
     })
 
         ; (component as any).__isOvsComponent = true
@@ -195,6 +190,15 @@ export function defineOvsComponent(factory: OvsComponentFactory): OvsCallableCom
 
     return markRaw(callable as any)
 }
+
+const ReactiveExpression = defineComponent({
+    props: {
+        getter: { type: Function, required: true },
+    },
+    setup(props) {
+        return () => props.getter()
+    },
+})
 
 /**
  * 定义响应式表达式
@@ -210,5 +214,5 @@ export function defineOvsComponent(factory: OvsComponentFactory): OvsCallableCom
  * ```
  */
 export function defineReactiveExpression(getter: () => VNodeChild) {
-    return h(defineComponent(() => getter))
+    return h(ReactiveExpression, { getter })
 }

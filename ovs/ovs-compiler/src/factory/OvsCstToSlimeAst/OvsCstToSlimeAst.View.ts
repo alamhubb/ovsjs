@@ -117,7 +117,8 @@ export abstract class OvsCstToSlimeAstView extends OvsCstToSlimeAstIIFE {
         id: any,
         statements: any[],
         attrsVarName: string | null,
-        componentProps: any
+        componentProps: any,
+        deferRender: boolean
     ): any {
         const iifeFunctionBody: any[] = [
             this.createChildrenDeclaration()
@@ -134,7 +135,7 @@ export abstract class OvsCstToSlimeAstView extends OvsCstToSlimeAstIIFE {
             this.createReturnOvsAPICreateVNode(id, attrsVarName, componentProps)
         )
 
-        return this.createIIFE(iifeFunctionBody)
+        return this.createIIFE(iifeFunctionBody, deferRender)
     }
 
     /**

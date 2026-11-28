@@ -1,4 +1,5 @@
 import { normalizeGeneratedAst } from "cssts-compiler"
+import { com_subhuti_struct_SubhutiCst as GeneratedCst } from "@qin/generated-qin-parser-ts/SubhutiCst"
 import { OvsCstToSlimeAstProperty } from "./OvsCstToSlimeAst.Property"
 import { checkCstName } from "../OvsCstToSlimeAstUtils"
 import { cstChildrenOf, cstLocOf, cstNameOf, cstValueOf, isCstNamed, type OvsCst } from "./cst-utils"
@@ -13,10 +14,12 @@ import { cstChildrenOf, cstLocOf, cstNameOf, cstValueOf, isCstNamed, type OvsCst
  * - createPrimaryExpressionAst: 主表达式转换（支持OvsRenderFunction）
  */
 export abstract class OvsCstToSlimeAstStatement extends OvsCstToSlimeAstProperty {
+    protected renderControlFlowDepth = 0
+    private protectedRenderDepth = 0
 
     // 需要从主类访问的状态变量（声明为abstract）
     // 需要从主类访问的抽象方法
-    protected abstract createOvsRenderDomViewDeclarationAst(cst: OvsCst): any
+    protected abstract createOvsRenderDomViewDeclarationAst(cst: OvsCst, topLevel?: boolean, immediate?: boolean): any
     protected abstract findOvsRenderFunction(cst: OvsCst): boolean
     protected abstract isSideEffectExpression(expr: any): boolean
     protected abstract needsReactiveWrap(stmt: any): boolean
@@ -88,31 +91,107 @@ export abstract class OvsCstToSlimeAstStatement extends OvsCstToSlimeAstProperty
         return this.createBlockStatementNode(statements, loc) as any
     }
 
+    private createControlFlowBodyAst(cst: OvsCst): any {
+        const name = this.readCstName(cst)
+        if (name === 'Block' || name === 'BlockStatement' || name === 'StatementList'
+            || name === 'Statement' || name === 'IfStatementBody') {
+            const children = this.readCstChildren(cst)
+            const items: any[] = []
+            for (const child of children) {
+                const childName = this.readCstName(child)
+                if (childName === 'LBrace' || childName === 'RBrace') continue
+                if (childName === 'StatementList') {
+                    items.push(...this.createStatementListAst(child))
+                } else if (childName === 'Block' || childName === 'BlockStatement' || childName === 'Statement') {
+                    items.push(this.createControlFlowBodyAst(child))
+                } else {
+                    items.push(...this.createStatementListItemAst(child))
+                }
+            }
+            if (items.length === 1 && (name === 'Statement' || name === 'IfStatementBody'
+                || (name === 'BlockStatement' && this.hasCstName(children[0], 'Block')))) {
+                return items[0]
+            }
+            return this.blockFromStatements(items, cstLocOf(cst))
+        }
+        const statements = this.createStatementListItemAst(cst)
+        return statements.length === 1 ? statements[0] : this.blockFromStatements(statements, cstLocOf(cst))
+    }
+
+    private replaceSwitchConsequents(cst: OvsCst, statement: any): void {
+        const consequents: any[][] = []
+        const collect = (container: OvsCst) => {
+            let current: any[] | undefined
+            let afterColon = false
+            for (const part of this.readCstChildren(container)) {
+                switch (this.readCstName(part)) {
+                    case 'CaseBlock':
+                    case 'CaseClauses':
+                    case 'CaseClause':
+                    case 'DefaultClause':
+                        collect(part)
+                        break
+                    case 'Case':
+                    case 'Default':
+                        current = []
+                        consequents.push(current)
+                        afterColon = false
+                        break
+                    case 'Colon':
+                        afterColon = true
+                        break
+                    case 'RBrace':
+                        break
+                    case 'StatementList':
+                        if (current && afterColon) current.push(...this.createStatementListAst(part))
+                        break
+                    default:
+                        if (current && afterColon) current.push(this.createControlFlowBodyAst(part))
+                }
+            }
+        }
+        collect(cst)
+        if (consequents.length !== statement.cases.length) throw new Error('OVS switch CST and AST case counts differ')
+        statement.cases.forEach((clause, index) => {
+            clause.consequent = consequents[index].map(item => normalizeGeneratedAst(item))
+        })
+    }
+
+    private replaceTryBlocks(cst: OvsCst, statement: any): void {
+        const findBlock = (node: OvsCst) => this.readCstChildren(node).find(part => this.hasCstName(part, 'Block'))
+        for (const part of this.readCstChildren(cst)) {
+            switch (this.readCstName(part)) {
+                case 'Block':
+                    this.protectedRenderDepth++
+                    try {
+                        statement.block = this.createControlFlowBodyAst(part)
+                    } finally {
+                        this.protectedRenderDepth--
+                    }
+                    break
+                case 'Catch': {
+                    const block = findBlock(part)
+                    if (block === undefined || !statement.handler) throw new Error('Invalid OVS catch clause')
+                    statement.handler.body = this.createControlFlowBodyAst(block)
+                    break
+                }
+                case 'Finally': {
+                    const block = findBlock(part)
+                    if (block === undefined) throw new Error('Invalid OVS finally clause')
+                    statement.finalizer = this.createControlFlowBodyAst(block)
+                    break
+                }
+            }
+        }
+    }
+
     private createIfBodyStatementAst(cst: OvsCst | undefined): any | null {
         if (cst === null || cst === undefined) return null
         const name: string = this.readCstName(cst) as string
         if (name === null || name === undefined || name.length === 0) return null
 
-        if (name === 'IfStatementBody') {
-            const statementList = this.findFirstCst(cst, 'StatementList')
-            if (statementList !== null && statementList !== undefined) {
-                return this.blockFromStatements(this.createStatementListAst(statementList), cstLocOf(cst))
-            }
-            const children: OvsCst[] = this.readCstChildren(cst)
-            for (let index = 0; index < children.length; index++) {
-                const child = children[index]
-                const body = this.createIfBodyStatementAst(child)
-                if (body !== null && body !== undefined) return body
-            }
-            return null
-        }
-
-        if (name === 'Block' || name === 'BlockStatement') {
-            const statementList = this.findFirstCst(cst, 'StatementList')
-            const statements = statementList !== null && statementList !== undefined
-                ? this.createStatementListAst(statementList)
-                : []
-            return this.blockFromStatements(statements, cstLocOf(cst))
+        if (name === 'IfStatementBody' || name === 'Block' || name === 'BlockStatement') {
+            return this.createControlFlowBodyAst(cst)
         }
 
         if (name === 'Statement' || name === 'StatementListItem' || name === 'Declaration' || name === 'OvsRenderStatement'
@@ -142,6 +221,13 @@ export abstract class OvsCstToSlimeAstStatement extends OvsCstToSlimeAstProperty
             left = super.createExpressionAst(cst)
         }
         return left
+    }
+
+    override createExtensionExpressionAst(cst: OvsCst): any {
+        if (this.hasCstName(cst, 'OvsRenderFunction')) {
+            return this.createOvsRenderDomViewDeclarationAst(cst)
+        }
+        return super.createExtensionExpressionAst(cst)
     }
 
     createReturnStatementAst(cst: OvsCst): any {
@@ -224,10 +310,21 @@ export abstract class OvsCstToSlimeAstStatement extends OvsCstToSlimeAstProperty
     /**
      * Override: 处理 StatementListItem，支持 OvsRenderStatement 和 NoRenderBlock
      */
-    createStatementListItemAst(cst: OvsCst): any[] {
+    createStatementListItemAst(cst: GeneratedCst): any[] {
         const name: string = this.readCstName(cst) as string
         const children: OvsCst[] = this.readCstChildren(cst)
+        if (name === 'NoRenderBlock') {
+            const innerList = children.find(child => this.hasCstName(child, 'StatementList'))
+            if (innerList === undefined) return []
+            this.enterNoRenderBlock()
+            try {
+                return [this.blockFromStatements(this.createStatementListAst(innerList), cstLocOf(cst))]
+            } finally {
+                this.leaveNoRenderBlock()
+            }
+        }
         const isWrapper = name === 'ModuleItem' || name === 'StatementListItem' || name === 'Statement'
+            || name === 'BreakableStatement' || name === 'IterationStatement' || name === 'LabelledItem'
         const isStatementNode = name === 'Statement'
         let hasOvsStatementChild = false
         for (let index = 0; index < children.length; index++) {
@@ -239,6 +336,9 @@ export abstract class OvsCstToSlimeAstStatement extends OvsCstToSlimeAstProperty
         }
         const isOvsStatementWrapper = name === 'Statement' && hasOvsStatementChild
         const isDirectStatementListItemChild = name === 'Declaration'
+            || name === 'HoistableDeclaration'
+            || name === 'OvsViewDeclaration'
+            || name === 'ClassDeclaration'
             || name === 'VariableStatement'
             || name === 'LexicalDeclaration'
             || name === 'VariableDeclaration'
@@ -247,7 +347,6 @@ export abstract class OvsCstToSlimeAstStatement extends OvsCstToSlimeAstProperty
             || name === 'ExpressionStatement'
             || name === 'BlockStatement'
             || name === 'IfStatement'
-            || name === 'IterationStatement'
             || name === 'DoWhileStatement'
             || name === 'WhileStatement'
             || name === 'ForStatement'
@@ -295,64 +394,60 @@ export abstract class OvsCstToSlimeAstStatement extends OvsCstToSlimeAstProperty
         }
 
         if (this.hasCstName(child, 'IfStatement')) {
-            return this.wrapRenderContextStatements([this.createIfStatementAst(child)], cstLocOf(cst))
+            if (!this.isInsideOvsRenderDomView()) return [this.createIfStatementAst(child)]
+            let conditional: any
+            this.renderControlFlowDepth++
+            try {
+                conditional = this.createIfStatementAst(child)
+            } finally {
+                this.renderControlFlowDepth--
+            }
+            return this.wrapRenderContextStatements([conditional], cstLocOf(cst))
         }
 
         if (this.hasCstName(child, 'VariableStatement') || this.hasCstName(child, 'LexicalDeclaration') || this.hasCstName(child, 'VariableDeclaration')) {
             return [this.wrapRenderContextStatement((this as any).createVariableDeclarationAst(child), cstLocOf(cst))]
         }
 
-        if (this.hasCstName(child, 'Declaration')) {
+        const classDeclaration = name === 'ClassDeclaration' ? child
+            : name === 'Declaration' ? children.find(item => this.hasCstName(item, 'ClassDeclaration')) : undefined
+        if (classDeclaration !== undefined) {
+            return [(this as any).createClassDeclarationAst(classDeclaration)]
+        }
+
+        if (name === 'Declaration' || name === 'HoistableDeclaration' || name === 'OvsViewDeclaration') {
             const declaration = (this as any).createDeclarationAst(child)
             return declaration !== null && declaration !== undefined
                 ? [this.wrapRenderContextStatement(declaration, cstLocOf(cst))]
                 : []
         }
 
-        // 检查是否是 Statement
-        if (this.hasCstName(child, 'Statement')) {
-            const statementChildren: OvsCst[] = this.readCstChildren(child)
-            const statementChild = statementChildren[0]
-
-            // 处理 OvsRenderStatement - 语句版本的 OVS 渲染
-            if (this.hasCstName(statementChild, 'OvsRenderStatement')) {
-                return this.createOvsRenderStatementAst(statementChild, cstLocOf(cst))
-            }
-
-            // 处理 NoRenderBlock - 展开处理
-            if (this.hasCstName(statementChild, 'NoRenderBlock')) {
-                // 识别为 NoRenderBlock，展开处理
-                this.enterNoRenderBlock()
-
-                try {
-                    // 找到内部的 StatementList
-                    const noRenderChildren: OvsCst[] = this.readCstChildren(statementChild)
-                    let innerList: OvsCst | undefined = undefined
-                    for (let index = 0; index < noRenderChildren.length; index++) {
-                        const noRenderChild = noRenderChildren[index]
-                        const noRenderChildName: string = this.readCstName(noRenderChild) as string
-                        if (noRenderChildName === 'StatementList') {
-                            innerList = noRenderChild
-                            break
-                        }
-                    }
-
-                    if (innerList !== null && innerList !== undefined) {
-                        // NoRenderBlock stays a standard BlockStatement instead of adding dynamic marker fields.
-                        const innerStatements = this.createStatementListAst(innerList)
-                        return [this.blockFromStatements(innerStatements, cstLocOf(cst))]
-                    }
-
-                    return []
-                } finally {
-                    this.leaveNoRenderBlock()
-                }
-            }
-        }
-
         // 正常处理（调用父类）
         const baseResult = super.createStatementListItemAst(cst)
         const stmts = baseResult == null ? [] : Array.isArray(baseResult) ? baseResult : [baseResult]
+
+        const isLoop = name === 'DoWhileStatement' || name === 'WhileStatement'
+            || name === 'ForStatement' || name === 'ForInOfStatement'
+        const isLabelled = name === 'LabelledStatement'
+        if (this.isInsideOvsRenderDomView() && (isLoop || isLabelled || name === 'SwitchStatement' || name === 'TryStatement')) {
+            if (stmts.length !== 1) throw new Error(`Invalid OVS control flow CST: ${name}`)
+            const statement = normalizeGeneratedAst(stmts[0])
+            this.renderControlFlowDepth++
+            try {
+                if (name === 'SwitchStatement') {
+                    this.replaceSwitchConsequents(cst, statement)
+                } else if (name === 'TryStatement') {
+                    this.replaceTryBlocks(cst, statement)
+                } else {
+                    const bodyName = isLabelled ? 'LabelledItem' : 'Statement'
+                    const body = children.find(part => this.hasCstName(part, bodyName))
+                    if (body === undefined) throw new Error(`Missing OVS control flow body: ${name}`)
+                    statement.body = this.createControlFlowBodyAst(body)
+                }
+            } finally {
+                this.renderControlFlowDepth--
+            }
+        }
 
         // 在渲染上下文中（div {} 内且非 #{} 内），对控制流语句进行响应式包裹
         return this.wrapRenderContextStatements(stmts, cstLocOf(cst))
@@ -370,14 +465,14 @@ export abstract class OvsCstToSlimeAstStatement extends OvsCstToSlimeAstProperty
     }
 
     private wrapRenderContextStatement(stmt: any, loc: any): any {
-        if (this.shouldWrapRenderContext() && this.needsReactiveWrap(stmt)) {
+        if (this.shouldWrapRenderContext() && this.renderControlFlowDepth === 0 && this.needsReactiveWrap(stmt)) {
             return this.wrapStatementWithReactiveExpression(stmt, null, loc)
         }
         return stmt
     }
 
     private createOvsRenderStatementAst(statementChild: OvsCst, loc: any): any[] {
-        const expr = this.createOvsRenderDomViewDeclarationAst(statementChild)
+        const expr = this.createOvsRenderDomViewDeclarationAst(statementChild, false, this.protectedRenderDepth > 0)
 
         if (this.isInsideOvsRenderDomView()) {
             const pushCall = this.createCallExpressionNode(

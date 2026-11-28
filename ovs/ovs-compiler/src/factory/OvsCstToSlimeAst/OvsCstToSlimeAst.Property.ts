@@ -1,9 +1,12 @@
 import { normalizeGeneratedAst } from "cssts-compiler"
 import { com_slime_parser_cstToAst_SlimeAstCreateUtils as GeneratedSlimeAstCreateUtils } from "@qin/generated-qin-parser-ts/SlimeAstCreateUtils"
+import { com_slime_parser_cstToAst_SlimeCstToAstUtils as GeneratedSlimeCstToAstUtils } from "@qin/generated-qin-parser-ts/SlimeCstToAstUtils"
 import { OvsCstToSlimeAstView } from "./OvsCstToSlimeAst.View"
-import { cstChildrenOf, cstNameOf, cstValueOf, type OvsCst } from "./cst-utils"
+import { cstChildrenOf, cstLocOf, cstNameOf, cstValueOf, type OvsCst } from "./cst-utils"
 
 export abstract class OvsCstToSlimeAstProperty extends OvsCstToSlimeAstView {
+    private standardSlimeTransformer: any
+
     createObjectLiteralAst(cst: OvsCst): any {
         return this.createObjectPropsAst(cst)
     }
@@ -54,6 +57,9 @@ export abstract class OvsCstToSlimeAstProperty extends OvsCstToSlimeAstView {
         const firstChild = children[0]
         const firstChildName: string = cstNameOf(firstChild) as string
         const firstChildValue: string = cstValueOf(firstChild) as string
+        if (firstChildName === 'SpreadElement') {
+            return this.createOvsPropertyDefinitionAst(firstChild)
+        }
         if (firstChildName === 'Ellipsis' || firstChildValue === '...') {
             let exprCst: OvsCst | undefined = undefined
             for (let index = 0; index < children.length; index++) {
@@ -71,7 +77,20 @@ export abstract class OvsCstToSlimeAstProperty extends OvsCstToSlimeAstView {
         }
 
         if (firstChildName === 'MethodDefinition') {
-            throw new Error('OVS method property definitions are outside the current static MVP')
+            if (this.standardSlimeTransformer === null || this.standardSlimeTransformer === undefined) {
+                this.standardSlimeTransformer = new GeneratedSlimeCstToAstUtils()
+            }
+            const methodDefinition: any = this.standardSlimeTransformer.createMethodDefinitionAst(firstChild, false)
+            const isAccessor = methodDefinition.kind() === 'get' || methodDefinition.kind() === 'set'
+            return normalizeGeneratedAst(GeneratedSlimeAstCreateUtils.createProperty(
+                methodDefinition.key(),
+                methodDefinition.value(),
+                isAccessor ? methodDefinition.kind() : 'init',
+                methodDefinition.computed(),
+                false,
+                !isAccessor,
+                cstLocOf(cst) ?? null
+            ) as any)
         }
 
         let propertyNameCst: OvsCst | undefined = undefined
@@ -107,7 +126,9 @@ export abstract class OvsCstToSlimeAstProperty extends OvsCstToSlimeAstView {
 
             const value = this.createExpressionFromCstOrAst(valueCst)
 
-            const prop = this.createPropertyNode(key, value)
+            const computed = cstChildrenOf(propertyNameCst)
+                .some(child => cstNameOf(child) === 'ComputedPropertyName')
+            const prop = this.createPropertyNode(key, value, cstLocOf(cst), false, computed)
             return prop
         }
 
@@ -129,12 +150,12 @@ export abstract class OvsCstToSlimeAstProperty extends OvsCstToSlimeAstView {
         return null
     }
 
-    private createPropertyNode(key: any, value: any, loc?: any, shorthand: boolean = false): any {
+    private createPropertyNode(key: any, value: any, loc?: any, shorthand = false, computed = false): any {
         return normalizeGeneratedAst(GeneratedSlimeAstCreateUtils.createProperty(
             normalizeGeneratedAst(key as any),
             normalizeGeneratedAst(value as any),
             'init',
-            false,
+            computed,
             shorthand,
             false,
             loc ?? null
@@ -149,21 +170,25 @@ export abstract class OvsCstToSlimeAstProperty extends OvsCstToSlimeAstView {
     }
 
     private createIdentifierReferenceNode(cst: OvsCst): any {
-        const directName: string = cstValueOf(cst) as string
-        if (directName !== null && directName !== undefined && directName.length > 0) {
-            return this.createIdentifierNode(directName)
+        const name = this.identifierReferenceName(cst)
+        if (name !== undefined) {
+            return this.createIdentifierNode(name)
         }
+        throw new Error('OVS identifier reference CST is missing a static name')
+    }
 
-        const children: OvsCst[] = cstChildrenOf(cst)
-        for (let index = 0; index < children.length; index++) {
-            const child = children[index]
-            const childName: string = cstValueOf(child) as string
-            if (childName !== null && childName !== undefined && childName.length > 0) {
-                return this.createIdentifierNode(childName)
+    private identifierReferenceName(cst: OvsCst): string | undefined {
+        const value = cstValueOf(cst)
+        if (value !== undefined && value.length > 0) return value
+        for (const child of cstChildrenOf(cst)) {
+            const name = cstNameOf(child) === 'Identifier'
+                ? this.identifierReferenceName(child)
+                : cstValueOf(child)
+            if (name !== undefined && name.length > 0) {
+                return name
             }
         }
-
-        throw new Error('OVS identifier reference CST is missing a static name')
+        return undefined
     }
 
     private createPropertyNameAst(cst: OvsCst): any {
@@ -217,28 +242,20 @@ export abstract class OvsCstToSlimeAstProperty extends OvsCstToSlimeAstView {
         if (children.length === 0) return null
         const child = children[0]
         const childName: string = cstNameOf(child) as string
-        const childValue: string = cstValueOf(child) as string
 
         if (childName === 'StringLiteral') {
-            return this.createLiteralNode(childValue, childValue)
+            const raw = this.literalRawValue(child)
+            return this.createLiteralNode(this.unquoteStringLiteral(raw), raw, cstLocOf(child))
         }
 
         if (childName === 'NumericLiteral') {
-            return this.createLiteralNode(childValue, childValue)
+            const raw = this.literalRawValue(child)
+            return this.createLiteralNode(raw, raw, cstLocOf(child))
         }
 
-        if (
-            childName === 'IdentifierName' ||
-            (childValue !== null && childValue !== undefined && childValue.length > 0)
-        ) {
-            let name: string = childValue
-            if (name === null || name === undefined || name.length === 0) {
-                const nameChildren: OvsCst[] = cstChildrenOf(child)
-                if (nameChildren.length === 0) return null
-                name = cstValueOf(nameChildren[0]) as string
-            }
-            if (name === null || name === undefined || name.length === 0) return null
-            return this.createIdentifierNode(name)
+        const name = this.literalRawValue(child)
+        if (name.length > 0) {
+            return this.createIdentifierNode(name, cstLocOf(child))
         }
 
         return null
@@ -300,25 +317,19 @@ export abstract class OvsCstToSlimeAstProperty extends OvsCstToSlimeAstView {
         if (!this.isTransparentExpressionCst(cstName)) return undefined
 
         const children: OvsCst[] = cstChildrenOf(value)
-        let found: any = undefined
-        let foundCount = 0
-        for (let index = 0; index < children.length; index++) {
-            const childAst = this.extractSingleStaticExpressionAst(children[index])
-            if (childAst !== null && childAst !== undefined) {
-                found = childAst
-                foundCount++
-            }
-        }
-        return foundCount === 1 ? found : undefined
+        // Multi-child expressions can contain operators, call suffixes, or other meaningful syntax.
+        return children.length === 1 ? this.extractSingleStaticExpressionAst(children[0]) : undefined
     }
 
     private literalRawValue(cst: OvsCst): string {
         const direct: string | undefined = cstValueOf(cst)
         if (direct !== null && direct !== undefined && direct.length > 0) return direct
         const children: OvsCst[] = cstChildrenOf(cst)
-        if (children.length === 0) return ''
-        const childValue: string | undefined = cstValueOf(children[0])
-        return childValue === null || childValue === undefined ? '' : childValue
+        let value = ''
+        for (let index = 0; index < children.length; index++) {
+            value = value + this.literalRawValue(children[index])
+        }
+        return value
     }
 
     private unquoteStringLiteral(raw: string): string {
